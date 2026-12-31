@@ -1,0 +1,1 @@
+Place the RLSS Poole logo image here and name it rlss-poole-logo.jpeg. The app can build without the logo, but the image will not appear until added.
