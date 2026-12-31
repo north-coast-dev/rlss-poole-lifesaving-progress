@@ -1,132 +1,322 @@
-import { useEffect, useState } from "react";
-import type { FormEvent } from "react";
+
+import { useEffect, useState, type FormEvent } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { supabase } from "./supabase";
 
-type Role = "trainer" | "parent" | "admin";
+type Role = "admin" | "trainer" | "parent";
+
 type Child = {
   id: string;
   full_name: string;
   active_award: string | null;
-  completed_sections: number;
+  completed_sections: number | null;
   attendance_rate: number | null;
 };
 
 function statusFor(percent: number) {
-  return percent < 40 ? "red" : percent < 80 ? "amber" : "green";
+  if (percent < 40) return "Red";
+  if (percent < 80) return "Amber";
+  return "Green";
 }
 
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [role, setRole] = useState<Role | null>(null);
+  const [organisationId, setOrganisationId] = useState<string | null>(null);
   const [children, setChildren] = useState<Child[]>([]);
   const [busy, setBusy] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [message, setMessage] = useState(
-    "Add your Supabase connection details to enable secure accounts."
-  );
+  const [newChildName, setNewChildName] = useState("");
+  const [newChildDob, setNewChildDob] = useState("");
+  const [message, setMessage] = useState("");
 
-  useEffect(() => {
-    if (!supabase) return;
-    supabase.auth.getSession().then(({ data }) => setSession(data.session));
-    const { data } = supabase.auth.onAuthStateChange((_event, next) => setSession(next));
-    return () => data.subscription.unsubscribe();
-  }, []);
+  async function loadChildren() {
+    const { data, error } = await supabase
+      .from("child_progress_summary")
+      .select("*");
 
-  useEffect(() => {
-    async function load() {
-      if (!supabase || !session?.user) return;
-      setBusy(true);
-      const { data: profile, error: profileError } = await supabase
-        .from("profiles").select("role").eq("id", session.user.id).single();
-
-      if (profileError) {
-        setMessage(profileError.message);
-        setBusy(false);
-        return;
-      }
-      setRole(profile.role as Role);
-
-      const { data, error } = await supabase
-        .from("child_progress_summary").select("*").order("full_name");
-
-      if (error) setMessage(error.message);
-      else setChildren((data ?? []) as Child[]);
-      setBusy(false);
-    }
-    void load();
-  }, [session]);
-
-  async function signIn(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!supabase) {
-      setMessage("Supabase is not connected yet. Add the project URL and publishable key in Cloudflare settings.");
+    if (error) {
+      setMessage(error.message);
       return;
     }
+
+    setChildren((data ?? []) as Child[]);
+  }
+
+  async function loadProfile(currentSession: Session) {
+    setMessage("");
+
+    const { data, error } = await supabase
+      .from("profiles")
+      .select("role, organisation_id")
+      .eq("id", currentSession.user.id)
+      .single();
+
+    if (error || !data) {
+      setRole(null);
+      setMessage("Your user profile could not be loaded. Please check your administrator account setup.");
+      return;
+    }
+
+    setRole(data.role as Role);
+    setOrganisationId(data.organisation_id);
+
+    await loadChildren();
+  }
+
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session);
+      if (data.session) {
+        loadProfile(data.session);
+      }
+    });
+
+    const { data: listener } = supabase.auth.onAuthStateChange(
+      (_event, newSession) => {
+        setSession(newSession);
+        if (newSession) {
+          loadProfile(newSession);
+        } else {
+          setRole(null);
+          setOrganisationId(null);
+          setChildren([]);
+        }
+      }
+    );
+
+    return () => listener.subscription.unsubscribe();
+  }, []);
+
+  async function signIn(event: FormEvent) {
+    event.preventDefault();
     setBusy(true);
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
-    setMessage(error ? error.message : "Signed in.");
+    setMessage("");
+
+    const { error } = await supabase.auth.signInWithPassword({
+      email,
+      password,
+    });
+
+    if (error) setMessage(error.message);
     setBusy(false);
   }
 
-  async function signOut() {
-    if (supabase) await supabase.auth.signOut();
-    setRole(null);
-    setChildren([]);
+  async function addChild(event: FormEvent) {
+    event.preventDefault();
+
+    if (role !== "admin") {
+      setMessage("Only an administrator can add children.");
+      return;
+    }
+
+    if (!organisationId) {
+      setMessage("Your administrator profile has no organisation assigned.");
+      return;
+    }
+
+    if (!newChildName.trim()) {
+      setMessage("Please enter the child's name.");
+      return;
+    }
+
+    setAdding(true);
+    setMessage("");
+
+    const { error } = await supabase.from("children").insert({
+      full_name: newChildName.trim(),
+      organisation_id: organisationId,
+      date_of_birth: newChildDob || null,
+    });
+
+    if (error) {
+      setMessage(error.message);
+    } else {
+      setNewChildName("");
+      setNewChildDob("");
+      setMessage("Child added successfully.");
+      await loadChildren();
+    }
+
+    setAdding(false);
   }
+
+  async function signOut() {
+    await supabase.auth.signOut();
+  }
+
+  const pageStyle = {
+    maxWidth: "850px",
+    margin: "0 auto",
+    padding: "24px 16px",
+    fontFamily: "Arial, sans-serif",
+    color: "#172b4d",
+  } as const;
+
+  const cardStyle = {
+    background: "#ffffff",
+    border: "1px solid #d9e2ec",
+    borderRadius: "12px",
+    padding: "18px",
+    marginBottom: "18px",
+  } as const;
+
+  const inputStyle = {
+    display: "block",
+    width: "100%",
+    boxSizing: "border-box" as const,
+    padding: "12px",
+    marginTop: "6px",
+    marginBottom: "14px",
+    border: "1px solid #aab7c4",
+    borderRadius: "7px",
+    fontSize: "16px",
+  };
+
+  const buttonStyle = {
+    background: "#123b66",
+    color: "white",
+    border: "0",
+    borderRadius: "7px",
+    padding: "12px 18px",
+    fontSize: "16px",
+    cursor: "pointer",
+  };
 
   if (!session) {
     return (
-      <main className="login-wrap">
-        <section className="login card">
-          <div className="brand">
-            <img src="/rlss-poole-logo.jpeg" alt="RLSS Poole Lifeguard logo" />
-            <div><h1>RLSS Poole</h1><strong>Lifesaving Progress</strong><p>Learn · Achieve · Be Safe</p></div>
-          </div>
-          <h2>Welcome</h2>
-          <p className="muted">Sign in with your trainer, parent or administrator account.</p>
-          <form onSubmit={signIn}>
-            <label>Email<input type="email" required value={email} onChange={event => setEmail(event.target.value)} /></label>
-            <label>Password<input type="password" required value={password} onChange={event => setPassword(event.target.value)} /></label>
-            <button disabled={busy}>{busy ? "Please wait…" : "Sign in"}</button>
-          </form>
-          <p className="notice">{message}</p>
-          <p className="tiny">Accounts must be created by an authorised administrator. Public self-registration is disabled.</p>
-        </section>
+      <main style={pageStyle}>
+        <h1>RLSS Poole Lifesaving Progress</h1>
+        <p>Sign in to view lifesaving progress.</p>
+
+        <form onSubmit={signIn} style={cardStyle}>
+          <label>
+            Email address
+            <input
+              style={inputStyle}
+              type="email"
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
+              required
+            />
+          </label>
+
+          <label>
+            Password
+            <input
+              style={inputStyle}
+              type="password"
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              required
+            />
+          </label>
+
+          <button style={buttonStyle} disabled={busy}>
+            {busy ? "Signing in..." : "Sign in"}
+          </button>
+
+          {message && <p>{message}</p>}
+        </form>
       </main>
     );
   }
 
   return (
-    <main className="app-shell">
-      <header className="topbar">
-        <div className="brand small"><img src="/rlss-poole-logo.jpeg" alt="" /><div><h1>RLSS Poole</h1><strong>Lifesaving Progress</strong></div></div>
-        <div className="user">{session.user.email} · {role ?? "Loading role"} <button className="secondary" onClick={signOut}>Sign out</button></div>
+    <main style={pageStyle}>
+      <header style={{ ...cardStyle, background: "#123b66", color: "white" }}>
+        <h1>RLSS Poole Lifesaving Progress</h1>
+        <p>{role ? `${role.toUpperCase()} DASHBOARD` : "Loading account..."}</p>
+        <button
+          onClick={signOut}
+          style={{ ...buttonStyle, background: "#f2c94c", color: "#172b4d" }}
+        >
+          Sign out
+        </button>
       </header>
-      <section className="content">
-        <div className="heading"><div><p className="eyebrow">{role?.toUpperCase()} DASHBOARD</p><h2>Child progress</h2><p className="muted">{role === "parent" ? "Only children linked to your parent account are shown." : "Authorised platform-wide child overview."}</p></div><span className="pill">{children.length} children</span></div>
-        {busy && <p>Loading records…</p>}
-        {!busy && children.length === 0 && <div className="card empty">No child records are currently available to this account.</div>}
-        <div className="child-grid">
-          {children.map(child => {
+
+      {message && (
+        <p style={{ ...cardStyle, background: "#fff8df" }}>{message}</p>
+      )}
+
+      {role === "admin" && (
+        <section style={cardStyle}>
+          <h2>Add Child</h2>
+          <p>Add a child to your organisation.</p>
+
+          <form onSubmit={addChild}>
+            <label>
+              Child's name
+              <input
+                style={inputStyle}
+                value={newChildName}
+                onChange={(event) => setNewChildName(event.target.value)}
+                placeholder="Enter child's name"
+                required
+              />
+            </label>
+
+            <label>
+              Date of birth (optional)
+              <input
+                style={inputStyle}
+                type="date"
+                value={newChildDob}
+                onChange={(event) => setNewChildDob(event.target.value)}
+              />
+            </label>
+
+            <button style={buttonStyle} disabled={adding}>
+              {adding ? "Adding..." : "Add Child"}
+            </button>
+          </form>
+        </section>
+      )}
+
+      <section style={cardStyle}>
+        <h2>Child progress</h2>
+        <p>Authorised platform-wide child overview.</p>
+        <h3>{children.length} children</h3>
+
+        {children.length === 0 ? (
+          <p>No child records are currently available to this account.</p>
+        ) : (
+          children.map((child) => {
             const completed = child.completed_sections ?? 0;
-            const percent = Math.round((completed / 20) * 100);
-            const status = statusFor(percent);
+            const percent = completed * 5;
+
             return (
-              <article className="card child" key={child.id}>
-                <div className="child-head"><div><h3>{child.full_name}</h3><p className="muted">{child.active_award ?? "No active award assigned"}</p></div><span className={`traffic ${status}`}>{status.toUpperCase()}</span></div>
-                <div className="progress-label"><b>{percent}%</b><span>{completed} of 20 sections complete</span></div>
-                <div className="bar"><i className={status} style={{ width: `${percent}%` }} /></div>
-                <div className="child-foot"><span>Attendance</span><b>{child.attendance_rate ?? 0}%</b></div>
+              <article
+                key={child.id}
+                style={{
+                  borderTop: "1px solid #d9e2ec",
+                  padding: "14px 0",
+                }}
+              >
+                <h3>{child.full_name}</h3>
+                <p>Current award: {child.active_award ?? "Not assigned"}</p>
+                <p>Completed sections: {completed} of 20</p>
+                <p>Progress: {percent}%</p>
+                <p>Status: {statusFor(percent)}</p>
+                <p>
+                  Attendance:{" "}
+                  {child.attendance_rate == null
+                    ? "Not available"
+                    : `${child.attendance_rate}%`}
+                </p>
               </article>
             );
-          })}
-        </div>
-        {role === "trainer" || role === "admin"
-          ? <p className="notice">Trainer and administrator editing screens are not implemented yet. Database permissions must be tested before launch.</p>
-          : <p className="notice">Parent accounts are read-only and restricted to linked child records.</p>}
+          })
+        )}
       </section>
+
+      {role === "admin" || role === "trainer" ? (
+        <p>Further trainer and administrator features are still being developed.</p>
+      ) : role === "parent" ? (
+        <p>Parent accounts are read-only and restricted to linked child records.</p>
+      ) : null}
     </main>
   );
 }
