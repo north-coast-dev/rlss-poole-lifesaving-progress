@@ -13,6 +13,13 @@ type Child = {
   attendance_rate: number | null;
 };
 
+type AwardSection = {
+  id: string;
+  section_id: string;
+  section_number: number;
+  award_id: string;
+};
+
 function statusFor(percent: number) {
   if (percent < 40) return "Red";
   if (percent < 80) return "Amber";
@@ -24,6 +31,10 @@ export default function App() {
   const [role, setRole] = useState<Role | null>(null);
   const [organisationId, setOrganisationId] = useState<string | null>(null);
   const [children, setChildren] = useState<Child[]>([]);
+  const [selectedChild, setSelectedChild] = useState("");
+  const [childAwardId, setChildAwardId] = useState("");
+  const [sections, setSections] = useState<AwardSection[]>([]);
+  const [completed, setCompleted] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState(false);
   const [email, setEmail] = useState("");
@@ -45,6 +56,100 @@ export default function App() {
     setChildren((data ?? []) as Child[]);
   }
 
+  async function loadChecklist(childId: string) {
+    setMessage("");
+    setSections([]);
+    setCompleted([]);
+    setChildAwardId("");
+
+    const { data: childAward, error: awardError } = await supabase
+      .from("child_awards")
+      .select("id, award_id")
+      .eq("child_id", childId)
+      .limit(1)
+      .maybeSingle();
+
+    if (awardError) {
+      setMessage(awardError.message);
+      return;
+    }
+
+    if (!childAward) {
+      setMessage("This child has no award assigned yet.");
+      return;
+    }
+
+    setChildAwardId(childAward.id);
+
+    const { data: sectionData, error: sectionError } = await supabase
+      .from("award_sections")
+      .select("id, section_id, section_number, award_id")
+      .eq("award_id", childAward.award_id)
+      .order("section_number");
+
+    if (sectionError) {
+      setMessage(sectionError.message);
+      return;
+    }
+
+    setSections((sectionData ?? []) as AwardSection[]);
+
+    const { data: completionData, error: completionError } =
+      await supabase
+        .from("section_completions")
+        .select("id, section_id")
+        .eq("child_award_id", childAward.id);
+
+    if (completionError) {
+      setMessage(completionError.message);
+      return;
+    }
+
+    setCompleted(
+      (completionData ?? []).map((item) => item.section_id)
+    );
+  }
+
+  async function toggleSection(section: AwardSection) {
+    if (!childAwardId) return;
+
+    setBusy(true);
+    setMessage("");
+
+    const isComplete = completed.includes(section.id);
+
+    if (isComplete) {
+      const { error } = await supabase
+        .from("section_completions")
+        .delete()
+        .eq("child_award_id", childAwardId)
+        .eq("section_id", section.id);
+
+      if (error) {
+        setMessage(error.message);
+      } else {
+        setCompleted((previous) =>
+          previous.filter((id) => id !== section.id)
+        );
+      }
+    } else {
+      const { error } = await supabase
+        .from("section_completions")
+        .insert({
+          child_award_id: childAwardId,
+          section_id: section.id,
+        });
+
+      if (error) {
+        setMessage(error.message);
+      } else {
+        setCompleted((previous) => [...previous, section.id]);
+      }
+    }
+
+    setBusy(false);
+  }
+
   async function loadProfile(currentSession: Session) {
     setMessage("");
 
@@ -56,22 +161,19 @@ export default function App() {
 
     if (error || !data) {
       setRole(null);
-      setMessage("Your user profile could not be loaded. Please check your administrator account setup.");
+      setMessage("Your user profile could not be loaded.");
       return;
     }
 
     setRole(data.role as Role);
     setOrganisationId(data.organisation_id);
-
     await loadChildren();
   }
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
       setSession(data.session);
-      if (data.session) {
-        loadProfile(data.session);
-      }
+      if (data.session) loadProfile(data.session);
     });
 
     const { data: listener } = supabase.auth.onAuthStateChange(
@@ -83,6 +185,7 @@ export default function App() {
           setRole(null);
           setOrganisationId(null);
           setChildren([]);
+          setSelectedChild("");
         }
       }
     );
@@ -107,20 +210,7 @@ export default function App() {
   async function addChild(event: FormEvent) {
     event.preventDefault();
 
-    if (role !== "admin") {
-      setMessage("Only an administrator can add children.");
-      return;
-    }
-
-    if (!organisationId) {
-      setMessage("Your administrator profile has no organisation assigned.");
-      return;
-    }
-
-    if (!newChildName.trim()) {
-      setMessage("Please enter the child's name.");
-      return;
-    }
+    if (role !== "admin" || !organisationId) return;
 
     setAdding(true);
     setMessage("");
@@ -146,6 +236,9 @@ export default function App() {
   async function signOut() {
     await supabase.auth.signOut();
   }
+
+  const selected = children.find((child) => child.id === selectedChild);
+  const percent = Math.round((completed.length / 20) * 100);
 
   const pageStyle = {
     maxWidth: "850px",
@@ -190,7 +283,6 @@ export default function App() {
       <main style={pageStyle}>
         <h1>RLSS Poole Lifesaving Progress</h1>
         <p>Sign in to view lifesaving progress.</p>
-
         <form onSubmit={signIn} style={cardStyle}>
           <label>
             Email address
@@ -202,7 +294,6 @@ export default function App() {
               required
             />
           </label>
-
           <label>
             Password
             <input
@@ -213,11 +304,9 @@ export default function App() {
               required
             />
           </label>
-
           <button style={buttonStyle} disabled={busy}>
             {busy ? "Signing in..." : "Sign in"}
           </button>
-
           {message && <p>{message}</p>}
         </form>
       </main>
@@ -226,7 +315,11 @@ export default function App() {
 
   return (
     <main style={pageStyle}>
-      <header style={{ ...cardStyle, background: "#123b66", color: "white" }}>
+      <header style={{
+        ...cardStyle,
+        background: "#123b66",
+        color: "white"
+      }}>
         <h1>RLSS Poole Lifesaving Progress</h1>
         <p>{role ? `${role.toUpperCase()} DASHBOARD` : "Loading account..."}</p>
         <button
@@ -244,8 +337,6 @@ export default function App() {
       {role === "admin" && (
         <section style={cardStyle}>
           <h2>Add Child</h2>
-          <p>Add a child to your organisation.</p>
-
           <form onSubmit={addChild}>
             <label>
               Child's name
@@ -253,11 +344,9 @@ export default function App() {
                 style={inputStyle}
                 value={newChildName}
                 onChange={(event) => setNewChildName(event.target.value)}
-                placeholder="Enter child's name"
                 required
               />
             </label>
-
             <label>
               Date of birth (optional)
               <input
@@ -267,7 +356,6 @@ export default function App() {
                 onChange={(event) => setNewChildDob(event.target.value)}
               />
             </label>
-
             <button style={buttonStyle} disabled={adding}>
               {adding ? "Adding..." : "Add Child"}
             </button>
@@ -277,46 +365,87 @@ export default function App() {
 
       <section style={cardStyle}>
         <h2>Child progress</h2>
-        <p>Authorised platform-wide child overview.</p>
         <h3>{children.length} children</h3>
 
-        {children.length === 0 ? (
-          <p>No child records are currently available to this account.</p>
-        ) : (
-          children.map((child) => {
-            const completed = child.completed_sections ?? 0;
-            const percent = completed * 5;
+        <label>
+          Select a child
+          <select
+            style={inputStyle}
+            value={selectedChild}
+            onChange={(event) => {
+              setSelectedChild(event.target.value);
+              if (event.target.value) loadChecklist(event.target.value);
+            }}
+          >
+            <option value="">Choose a child</option>
+            {children.map((child) => (
+              <option key={child.id} value={child.id}>
+                {child.full_name}
+              </option>
+            ))}
+          </select>
+        </label>
 
-            return (
-              <article
-                key={child.id}
-                style={{
-                  borderTop: "1px solid #d9e2ec",
-                  padding: "14px 0",
-                }}
-              >
-                <h3>{child.full_name}</h3>
-                <p>Current award: {child.active_award ?? "Not assigned"}</p>
-                <p>Completed sections: {completed} of 20</p>
-                <p>Progress: {percent}%</p>
-                <p>Status: {statusFor(percent)}</p>
-                <p>
-                  Attendance:{" "}
-                  {child.attendance_rate == null
-                    ? "Not available"
-                    : `${child.attendance_rate}%`}
-                </p>
-              </article>
-            );
-          })
-        )}
+        {children.map((child) => (
+          <div key={child.id} style={{ borderTop: "1px solid #d9e2ec", padding: "12px 0" }}>
+            <strong>{child.full_name}</strong>
+            <p>Current award: {child.active_award ?? "Not assigned"}</p>
+          </div>
+        ))}
       </section>
 
-      {role === "admin" || role === "trainer" ? (
-        <p>Further trainer and administrator features are still being developed.</p>
-      ) : role === "parent" ? (
-        <p>Parent accounts are read-only and restricted to linked child records.</p>
-      ) : null}
+      {selected && (
+        <section style={cardStyle}>
+          <h2>Award checklist</h2>
+          <h3>{selected.full_name}</h3>
+          <p>Current award: {selected.active_award ?? "Not assigned"}</p>
+          <h3>{completed.length} of 20 sections complete</h3>
+          <h2>{percent}%</h2>
+          <p>Status: {statusFor(percent)}</p>
+
+          <div style={{
+            background: "#e5eaf0",
+            height: "14px",
+            borderRadius: "10px",
+            overflow: "hidden"
+          }}>
+            <div style={{
+              width: `${percent}%`,
+              height: "14px",
+              background: percent < 40 ? "#d64545" : percent < 80 ? "#e6a23c" : "#26965b"
+            }} />
+          </div>
+
+          <h3>Sections 1–20</h3>
+          {sections.length === 0 && (
+            <p>No sections were found for this award.</p>
+          )}
+
+          {sections.map((section) => (
+            <label
+              key={section.id}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "12px",
+                padding: "12px 0",
+                borderBottom: "1px solid #e5eaf0"
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={completed.includes(section.id)}
+                disabled={busy || (role !== "admin" && role !== "trainer")}
+                onChange={() => toggleSection(section)}
+                style={{ width: "22px", height: "22px" }}
+              />
+              Section {section.section_number}
+            </label>
+          ))}
+        </section>
+      )}
+
+      <p>Trainer and administrator features are being developed and tested.</p>
     </main>
   );
 }
